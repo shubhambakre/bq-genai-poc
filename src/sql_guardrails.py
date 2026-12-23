@@ -19,8 +19,7 @@ def clean_sql_response(response: str) -> str:
         sql = sql[6:]
     elif sql.startswith("```"):
         sql = sql[3:]
-    if sql.endswith("```"):
-        sql = sql[:-3]
+    sql = sql.removesuffix("```")
     sql = sql.strip()
     if sql.lower().startswith("sqlquery:"):
         sql = sql[9:].strip()
@@ -44,7 +43,7 @@ def validate_readonly_sql(sql_query: str) -> str:
         raise ValueError("Multi-statement SQL rejected.")
 
     upper = stripped.upper()
-    if not (upper.startswith("SELECT ") or upper.startswith("WITH ")):
+    if not upper.startswith(("SELECT ", "WITH ")):
         raise ValueError("Only read-only SELECT or WITH queries are permitted.")
 
     match = _FORBIDDEN_KEYWORDS.search(stripped)

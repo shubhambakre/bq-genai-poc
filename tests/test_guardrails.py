@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.sql_guardrails import check_cost_cap, clean_sql_response, validate_readonly_sql  # noqa: E402
+from src.sql_guardrails import check_cost_cap, clean_sql_response, validate_readonly_sql
 
 
 def test_clean_sql_strips_fences_and_prefix() -> None:

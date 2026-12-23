@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.sql_guardrails import check_cost_cap, validate_readonly_sql  # noqa: E402
+from src.sql_guardrails import check_cost_cap, validate_readonly_sql
 
 CASES = [
     ("allow_simple_select", "SELECT sku, on_hand FROM inv WHERE dt = '2026-12-01' LIMIT 10", True),
