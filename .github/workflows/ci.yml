@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest ruff
+      - run: python -m compileall -q src/ app.py scripts/
+      - run: ruff check src/sql_guardrails.py tests/ scripts/bench.py
+      - run: pytest -v
+      - run: python scripts/bench.py

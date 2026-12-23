@@ -10,15 +10,17 @@ from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnablePassthrough
 
+from .sql_guardrails import clean_sql_response, validate_readonly_sql
+
 
 class GenAIChain:
-    """A class that sets up and manages the LangChain SQL chain with Gemini Pro."""
+    """Manages the LangChain SQL chain with configurable Gemini models and read-only guards."""
 
     def __init__(
         self,
         connection_uri: str,
         google_api_key: str | None = None,
-        model_name: str = "gemini-pro",
+        model_name: str | None = None,
         temperature: float = 0.0,
     ):
         """
@@ -27,12 +29,12 @@ class GenAIChain:
         Args:
             connection_uri: SQLAlchemy connection URI for BigQuery.
             google_api_key: Google API key for Gemini. If None, uses GOOGLE_API_KEY env var.
-            model_name: The Gemini model to use.
+            model_name: Gemini model ID (defaults to MODEL_NAME env var or gemini-2.5-flash).
             temperature: Model temperature for response generation.
         """
         self.connection_uri = connection_uri
         self.google_api_key = google_api_key or os.getenv("GOOGLE_API_KEY")
-        self.model_name = model_name
+        self.model_name = model_name or os.getenv("MODEL_NAME", "gemini-2.5-flash")
         self.temperature = temperature
 
         self._db: SQLDatabase | None = None
@@ -104,41 +106,13 @@ class GenAIChain:
         return sql_query
 
     def _clean_sql_response(self, response: str) -> str:
-        """
-        Clean the LLM response to extract pure SQL.
-
-        Args:
-            response: The raw LLM response.
-
-        Returns:
-            Cleaned SQL query.
-        """
-        sql = response.strip()
-        if sql.startswith("```sql"):
-            sql = sql[6:]
-        elif sql.startswith("```"):
-            sql = sql[3:]
-        if sql.endswith("```"):
-            sql = sql[:-3]
-        sql = sql.strip()
-        if sql.lower().startswith("sqlquery:"):
-            sql = sql[9:].strip()
-        return sql
+        """Clean the LLM response to extract pure SQL."""
+        return clean_sql_response(response)
 
     def execute_sql(self, sql_query: str) -> str:
-        """
-        Execute a SQL query against the database.
-
-        Args:
-            sql_query: The SQL query to execute.
-
-        Returns:
-            The query results as a string.
-
-        Raises:
-            Exception: If the query execution fails.
-        """
-        return self.db.run(sql_query)
+        """Validate read-only constraints and execute a SQL query against BigQuery."""
+        safe_sql = validate_readonly_sql(sql_query)
+        return self.db.run(safe_sql)
 
     def generate_answer(self, question: str, sql_query: str, sql_result: str) -> str:
         """

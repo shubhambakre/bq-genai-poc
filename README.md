@@ -1,124 +1,73 @@
-# BigQuery NL2SQL Chatbot
+# bq-genai-poc — Guardrailed BigQuery NL-to-SQL Assistant
 
-A natural language interface for querying BigQuery datasets using Gemini Pro and LangChain. Ask a question in plain English — the system generates BigQuery SQL, executes it, and returns a human-readable answer.
+[![CI](https://github.com/shubhambakre/bq-genai-poc/actions/workflows/ci.yml/badge.svg)](https://github.com/shubhambakre/bq-genai-poc/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Built as a POC for the LLM chatbot shipped to production at Walmart Labs, where it serves ~100 business queries/day over a 550M-SKU inventory dataset.
+Natural-language-to-SQL reference POC for BigQuery with strict read-only SQL guardrails, cost-cap checks, transparent SQL display, and configurable `MODEL_NAME` (default `gemini-2.5-flash`). Mirrors the public-safe architecture behind a 550M-SKU production NL-to-SQL system.
 
----
-
-## What it does
-
-Users type questions like *"Which product categories had the most returns last quarter?"* or *"Show me the top 10 SKUs by revenue in the electronics department"* — no SQL required. The system inspects the dataset schema, generates a valid BigQuery SQL query via Gemini Pro, executes it, and synthesizes a plain-English answer.
+Design Doc: [shubhambakre.com/case-studies/nl2sql-and-ratings-scale.html](https://shubhambakre.com/case-studies/nl2sql-and-ratings-scale.html) · [ADR-001](docs/ADR-001.md).
 
 ---
 
-## Architecture
+## The Problem
 
-```
-User Question
-     │
-     ▼
-┌──────────────────────────┐
-│  Streamlit UI  (app.py)  │  ← chat interface, sidebar config
-└────────────┬─────────────┘
-             │
-             ▼
-┌──────────────────────────┐
-│  GenAIChain              │  ← LangChain + Gemini Pro
-│  (src/llm_logic.py)     │     NL → SQL generation
-│                          │     SQL result → NL answer
-└────────────┬─────────────┘
-             │
-             ▼
-┌──────────────────────────┐
-│  BigQueryClient          │  ← google-cloud-bigquery
-│  (src/bq_client.py)     │     SQLAlchemy connection URI
-│                          │     query execution
-└──────────────────────────┘
+Ad-hoc analytics questions over multi-hundred-million-SKU warehouse tables take hours when every slice waits on an engineering ticket. Directly executing LLM-generated SQL solves latency poorly if it enables DDL/DML mutations, prompt-injected multi-statements, or unbounded full-table scans.
+
+---
+
+## Architecture & Failure-Path Diagram
+
+```mermaid
+flowchart LR
+    U[Business Question] --> UI[Streamlit UI<br/>app.py]
+    UI --> GEN[GenAIChain<br/>MODEL_NAME=gemini-2.5-flash]
+    GEN --> CLN[clean_sql_response<br/>strip fences/prefix]
+    CLN --> G{validate_readonly_sql<br/>SELECT/WITH only?}
+    G -->|DDL/DML / comment / ;| BLK[Reject Query<br/>ValueError]
+    G -->|read-only OK| CAP{check_cost_cap<br/>BQ_MAX_BYTES_BILLED}
+    CAP -->|over budget| BLK
+    CAP -->|within cap| BQ[(BigQuery<br/>Data Viewer IAM)]
+    BQ --> SYN[Plain-English Answer<br/>+ Visible SQL & Rows]
 ```
 
-**Pipeline for each query:**
-1. User submits a natural language question via the Streamlit chat input
-2. `GenAIChain` uses `create_sql_query_chain` (LangChain) to inspect the BigQuery schema and generate SQL via Gemini Pro
-3. SQL is cleaned and executed against BigQuery via `sqlalchemy-bigquery`
-4. Raw results are passed back to Gemini Pro, which synthesizes a plain-English answer
-5. The question, generated SQL, raw result, and answer are all surfaced in the UI
-
 ---
 
-## Tech Stack
-
-| Component | Technology |
-|-----------|-----------|
-| LLM | Gemini Pro (`gemini-pro`) via `langchain-google-genai` |
-| Orchestration | LangChain (`create_sql_query_chain`) |
-| Database | Google BigQuery |
-| ORM / Connection | SQLAlchemy + `sqlalchemy-bigquery` |
-| UI | Streamlit |
-| Auth | GCP Service Account JSON |
-
----
-
-## Prerequisites
-
-- Python 3.11+
-- Google Cloud project with BigQuery enabled
-- Service account with BigQuery Data Viewer + Job User roles
-- Google AI Studio API key (Gemini Pro)
-
----
-
-## Setup
+## 2-Minute Quickstart
 
 ```bash
 git clone https://github.com/shubhambakre/bq-genai-poc.git
 cd bq-genai-poc
+cp .env.example .env
+
+# Zero-GCP-key unit tests & SQL-guardrail suite
+pytest -v
+python3 scripts/bench.py
+
+# Live Streamlit app (requires GCP service account + GOOGLE_API_KEY)
 pip install -r requirements.txt
-```
-
-Configure via environment variables or enter values in the Streamlit sidebar at runtime:
-
-```bash
-export BQ_PROJECT_ID=your-gcp-project-id
-export BQ_DATASET_ID=your-dataset-id
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
-export GOOGLE_API_KEY=your-gemini-api-key
-```
-
----
-
-## Run
-
-```bash
 streamlit run app.py
 ```
 
-Open `http://localhost:8501`, fill in the sidebar config, click **Connect**, and start querying.
+---
+
+## Benchmarks & Guardrail Test Matrix
+
+*Offline deterministic guardrail suite (`python3 scripts/bench.py`) verified with zero GCP credentials; production outcomes noted separately from public-safe resume baseline.*
+
+| Check / Failure Case | Scenario | Result | Status |
+| :--- | :--- | :--- | :---: |
+| **Read-only SQL allowlist** | Simple `SELECT`, `WITH` CTE, fenced SQL | **3/3 allowed** | Pass |
+| **Mutation / injection blocking** | `DROP`, `DELETE`, `MERGE`, `;` multi-stmt, `--` / `/*` comments | **6/6 blocked** (`ValueError`) | Pass |
+| **Cost-cap enforcement** | `20 GiB` estimate vs. `10 GiB` cap | **Blocked** prior to execution | Pass |
+| **Production baseline (Walmart 550M SKUs)** | Read-only NL-to-SQL over BigQuery | **Hours → `<15s`** · **`>90%` exec-valid SQL** | Baseline |
 
 ---
 
-## Project Structure
+## Production Guardrails Checklist
 
-```
-bq-genai-poc/
-├── app.py              # Streamlit UI: chat interface, sidebar, session state
-├── requirements.txt
-└── src/
-    ├── bq_client.py    # BigQueryClient: connection management, schema inspection, query execution
-    └── llm_logic.py    # GenAIChain: SQL generation, execution, answer synthesis via Gemini Pro
-```
-
----
-
-## POC Notes
-
-This is a proof-of-concept extracted from a production system. The production version at Walmart adds:
-
-- Schema caching and domain-specific prompt tuning over a 550M-SKU inventory dataset
-- Query validation and BigQuery cost guardrails before execution
-- Role-based access control via GCP IAM
-- Query audit logging, monitoring, and alerting
-
----
-
-*Stack: Python · LangChain · Gemini Pro · Google BigQuery · Streamlit · GCP*
+- [x] **Secrets hygiene:** `.env` and `credentials.json` gitignored; `.env.example` synced with `MODEL_NAME=gemini-2.5-flash`.
+- [x] **Read-only enforcement:** `execute_sql()` invokes `validate_readonly_sql()` prior to touching `self.db.run()`.
+- [x] **Cost-cap guard:** `check_cost_cap()` bounds query bytes (`BQ_MAX_BYTES_BILLED`).
+- [x] **Query transparency:** UI displays the generated SQL and raw rows alongside the synthesized answer.
+- [x] **CI checks:** `.github/workflows/ci.yml` runs `ruff check`, `pytest -v`, and `scripts/bench.py`.
